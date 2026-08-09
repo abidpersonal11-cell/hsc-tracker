@@ -1325,6 +1325,7 @@ function startSync(){
     }
     document.getElementById('studentNameDisplay').textContent = myName;
     updateLeaderboardPresence();
+    fetchAndSyncIp();
   });
 
   myRef.on('value', snap=>{
@@ -1416,6 +1417,22 @@ function updateLeaderboardPresence(){
       }
     });
   }
+}
+
+// ব্রাউজার নিজে থেকে কখনো ব্যবহারকারীর IP জানায় না, তাই একটা ফ্রি পাবলিক সার্ভিসকে
+// (ipify) জিজ্ঞেস করে সেই IP-টা এডমিনের জন্য "students/{uid}/lastIp"-এ সেভ করা হচ্ছে —
+// এই পাথ এমনিতেই শুধু নিজে ও এডমিন পড়তে পারে (আলাদা Firebase Rules লাগবে না)।
+// লগইন হওয়ার সময় একবারই চেষ্টা করে, ব্যর্থ হলে চুপচাপ উপেক্ষা করে (অ্যাপের মূল
+// কাজ — পড়াশোনা ট্র্যাক করা — এর উপর কোনো প্রভাব যেন না পড়ে)।
+async function fetchAndSyncIp(){
+  try{
+    const res = await fetch('https://api.ipify.org?format=json');
+    if(!res.ok) return;
+    const data = await res.json();
+    if(data && data.ip && myRef){
+      myRef.update({ lastIp: data.ip, lastIpAt: Date.now() });
+    }
+  }catch(e){ console.error('IP fetch failed', e); }
 }
 
 let leaderboardExpanded = false;
@@ -1765,7 +1782,7 @@ function loadAdminData(){
           done += chapters.filter(c=>c.done).length;
         });
         const pct = total ? Math.round((done/total)*100) : 0;
-        return { id, name: s.name || id, pct, updated: s.lastUpdated };
+        return { id, name: s.name || id, pct, updated: s.lastUpdated, ip: s.lastIp || null };
       }catch(e){
         console.error('admin row build failed for', id, e);
         return { id, name: (s && s.name) || id, pct: 0, updated: s && s.lastUpdated };
@@ -1870,7 +1887,7 @@ function renderAdminList(rows){
     head.className = 'admin-row';
     head.style.cursor = 'pointer';
     head.innerHTML = `
-      <div class="admin-name">${escapeHtml(r.name)}${isBlocked ? ' 🚫' : ''}<div class="admin-updated">সর্বশেষ: ${updatedStr}</div></div>
+      <div class="admin-name">${escapeHtml(r.name)}${isBlocked ? ' 🚫' : ''}<div class="admin-updated">সর্বশেষ: ${updatedStr}${r.ip ? ' · IP: ' + escapeHtml(r.ip) : ''}</div></div>
       <div class="admin-pct">${r.pct}%</div>
       <div class="admin-bar-wrap"><div class="admin-bar-fill" style="width:${r.pct}%"></div></div>
       <div class="admin-actions">
