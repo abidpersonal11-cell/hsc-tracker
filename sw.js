@@ -1,3 +1,12 @@
+// v6: fixes an origin-scope bug from v5.
+//  This SW is served from the origin root, so its default scope is the
+//  WHOLE origin — it was intercepting requests for other, unrelated
+//  projects hosted as sub-paths under the same username.github.io account
+//  (e.g. /Chiti/), serving them THIS app's cached shell/logic instead of
+//  letting them load normally. The fetch handler now passes through any
+//  same-origin request whose path has a sub-directory (i.e. isn't this
+//  app's own root-level page/assets) untouched. See the top of the fetch
+//  handler below.
 // v5: fixes two remaining staleness issues from v4.
 //  1. `fetch(event.request)` for HTML pages could still be silently answered
 //     from the *browser's own* HTTP cache (not just this Cache Storage),
@@ -8,7 +17,7 @@
 // deploy (see SW_VERSION there) — GitHub Pages' CDN can itself cache sw.js for
 // a few minutes, so without a changing URL the browser may never notice a new
 // version of this file exists at all.
-const CACHE_NAME = 'hsc-tracker-shell-v5';
+const CACHE_NAME = 'hsc-tracker-shell-v6';
 const SHELL_FILES = [
   './manifest.json',
   './icon-192.png',
@@ -54,6 +63,29 @@ function isLiveApiRequest(url) {
 
 self.addEventListener('fetch', (event) => {
   const url = event.request.url;
+
+  // This SW is served from the origin ROOT (username.github.io/sw.js), so
+  // its default scope is the entire origin — it would also intercept
+  // requests for any other, unrelated project hosted as a sub-path under
+  // the same username.github.io account (e.g. /Chiti/), serving THIS
+  // project's cached shell/logic to THEM instead of letting them load
+  // normally. Only handle same-origin requests whose path has NO
+  // sub-directory (this app's own pages/assets live at the origin root);
+  // anything under a sub-path belongs to a different project — pass it
+  // through untouched.
+  try {
+    const reqUrl = new URL(url);
+    if (reqUrl.origin === self.location.origin) {
+      const path = reqUrl.pathname; // e.g. '/', '/index.html', '/Chiti/', '/Chiti/foo.js'
+      const afterRoot = path.slice(1); // drop leading '/'
+      const hasSubPath = afterRoot.includes('/');
+      if (hasSubPath) {
+        return; // belongs to a sibling project (e.g. /Chiti/) — don't touch it
+      }
+    }
+  } catch (e) {
+    // Not a parseable absolute URL — fall through to normal handling.
+  }
 
   if (isLiveApiRequest(url)) {
     return; // let the browser handle it normally, always live
