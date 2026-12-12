@@ -966,7 +966,15 @@ async function resetPin(uid){
   let app2;
   try{
     const data = (await db.ref('students/' + uid).once('value')).val();
-    if(!data || !data.username){ alert('এই ইউজারের ইউজারনেম এখনো সেভ হয়নি'); return; }
+    if(!data){ alert('এই ইউজারের ডেটা পাওয়া যায়নি'); return; }
+    if(!data.username){
+      const typed = prompt('Firebase Console → Authentication-এ এই UID খুঁজে ইমেইলের @ এর আগের অংশ লেখো (+r1 থাকলে সেটা বাদ)।\nভুল লিখলে অন্যের লগইন নষ্ট হতে পারে!\nUID: ' + uid);
+      if(!typed) return;
+      const clean = usernameToEmail(typed).split('@')[0];
+      const all = (await db.ref('students').once('value')).val() || {};
+      if(Object.keys(all).some(id=>id !== uid && all[id].username === clean)){ alert('এই ইউজারনেম অন্য একজনের'); return; }
+      data.username = clean;
+    }
     const email = usernameToEmail(data.username);
     const mapRef = db.ref('loginMap/' + loginKey(email));
     let n = ((await mapRef.once('value')).val() || 0) + 1;
@@ -1009,10 +1017,9 @@ async function showKeyPanel(){
       const row = document.createElement('div');
       row.style.cssText = 'display:flex; gap:8px; align-items:center; justify-content:space-between; padding:10px 0; border-bottom:1px solid #ccd;';
       const info = document.createElement('div');
-      info.textContent = (st.name || '—') + ' · ' + (st.username || 'ইউজারনেম এখনো সেভ হয়নি');
+      info.textContent = (st.name || '—') + ' · ' + (st.username || 'UID: ' + id.slice(0,8) + '…');
       const b = document.createElement('button');
       b.className = 'btn'; b.textContent = 'নতুন পিন';
-      b.disabled = !st.username;
       b.onclick = ()=>resetPin(id);
       row.append(info, b);
       box.appendChild(row);
