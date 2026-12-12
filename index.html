@@ -65,6 +65,17 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="apple-mobile-web-app-title" content="HSC Tracker">
+<script>
+// কোনো এরর হলে স্ক্রিনেই দেখাবে
+window.addEventListener('error', function(e){
+  var t = e.target, msg = t && t.tagName === 'SCRIPT' ? 'ফাইল লোড হয়নি: ' + t.src : (e.message ? e.message + ' (লাইন ' + e.lineno + ')' : '');
+  if(!msg) return;
+  var d = document.createElement('div');
+  d.style.cssText = 'position:fixed;left:8px;right:8px;bottom:8px;z-index:99999;background:#b91c1c;color:#fff;padding:10px;border-radius:8px;font:13px sans-serif;word-break:break-all';
+  d.textContent = '⚠️ ' + msg;
+  document.documentElement.appendChild(d);
+}, true);
+</script>
 <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
 <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-auth-compat.js"></script>
 <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-database-compat.js"></script>
@@ -2140,4 +2151,345 @@ document.querySelectorAll('.preset-btn').forEach(btn=>{
     if(timerRunning) return;
     document.querySelectorAll('.preset-btn').forEach(b=>b.classList.remove('active'));
     btn.classList.add('active');
-    
+    const min = parseInt(btn.dataset.min, 10);
+    timerTotalSeconds = min*60;
+    timerRemaining = timerTotalSeconds;
+    renderTimerDisplay();
+    saveTimerState();
+  });
+});
+
+document.getElementById('setCustomBtn').addEventListener('click', ()=>{
+  if(timerRunning) return;
+  const val = parseInt(document.getElementById('customMinutes').value, 10);
+  if(!val || val < 1){ return; }
+  document.querySelectorAll('.preset-btn').forEach(b=>b.classList.remove('active'));
+  timerTotalSeconds = val*60;
+  timerRemaining = timerTotalSeconds;
+  renderTimerDisplay();
+  saveTimerState();
+});
+
+function playAlarmSound(){
+  try{
+    const ctx = getAudioCtx();
+    let time = ctx.currentTime;
+    for(let i=0;i<6;i++){
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.value = 880;
+      gain.gain.setValueAtTime(0.0001, time);
+      gain.gain.exponentialRampToValueAtTime(0.3, time+0.02);
+      gain.gain.exponentialRampToValueAtTime(0.0001, time+0.35);
+      osc.connect(gain); gain.connect(ctx.destination);
+      osc.start(time); osc.stop(time+0.4);
+      time += 0.55;
+    }
+  }catch(e){ console.error('Audio failed:', e); }
+}
+
+let timerHasFinishedThisRun = false;
+
+function timerFinished(){
+  if(timerHasFinishedThisRun) return;
+  timerHasFinishedThisRun = true;
+  timerRunning = false;
+  sessionStartAt = null;
+  clearInterval(timerInterval);
+  stopKeepAlive();
+  timerRemaining = 0;
+  flushSessionElapsed();
+  saveTimerState();
+  updateLeaderboardPresence();
+  document.getElementById('timerDisplay').classList.add('ringing');
+  document.getElementById('timerStartBtn').style.display = 'inline-block';
+  document.getElementById('timerStartBtn').textContent = '▶ আবার শুরু করো';
+  document.getElementById('timerPauseBtn').style.display = 'none';
+  playAlarmSound();
+  if(navigator.vibrate) navigator.vibrate([400,200,400,200,400]);
+  if('Notification' in window && Notification.permission === 'granted'){
+    new Notification('সময় শেষ! ⏰', { body: 'তোমার পড়ার সময় শেষ হয়েছে।' });
+  }
+  alert('⏰ সময় শেষ! পড়ার সেশন সম্পন্ন হয়েছে।');
+}
+
+let lastPresenceHeartbeatAt = null;
+
+function startTickInterval(){
+  clearInterval(timerInterval);
+  timerInterval = setInterval(()=>{
+    const rem = currentRemaining();
+    renderTimerDisplay();
+    // periodic flush every ~60s so we don't lose a whole session's worth of
+    // study-time if the tab gets closed without pausing
+    if(lastAccountedAt != null && Date.now() - lastAccountedAt >= 60000){
+      flushSessionElapsed();
+    }
+    // periodic presence heartbeat every ~15s. updateLeaderboardPresence() is
+    // normally only called at the moment start/pause/reset is clicked, so if
+    // that click happens before Firebase auth/myId is ready (e.g. right after
+    // opening the app), or another tab/device for the same account briefly
+    // overwrites it, the green "live" dot can silently stay off for the rest
+    // of the session. Re-sending it regularly makes it self-heal quickly.
+    if(timerRunning && (lastPresenceHeartbeatAt == null || Date.now() - lastPresenceHeartbeatAt >= 15000)){
+      lastPresenceHeartbeatAt = Date.now();
+      updateLeaderboardPresence();
+    }
+    if(rem <= 0){ timerFinished(); }
+  }, 1000);
+}
+
+function startTimerAction(){
+  if('Notification' in window && Notification.permission === 'default'){
+    Notification.requestPermission();
+  }
+  document.getElementById('timerDisplay').classList.remove('ringing');
+  if(timerRemaining <= 0){ timerRemaining = timerTotalSeconds; }
+  timerEndAt = Date.now() + timerRemaining*1000;
+  lastAccountedAt = Date.now();
+  sessionStartAt = Date.now();
+  timerRunning = true;
+  timerHasFinishedThisRun = false;
+  document.getElementById('timerStartBtn').style.display = 'none';
+  document.getElementById('timerPauseBtn').style.display = 'inline-block';
+  startTickInterval();
+  startKeepAlive();
+  saveTimerState();
+  updateLeaderboardPresence();
+}
+
+function pauseTimerAction(){
+  timerRemaining = currentRemaining();
+  timerRunning = false;
+  sessionStartAt = null;
+  clearInterval(timerInterval);
+  stopKeepAlive();
+  flushSessionElapsed();
+  saveTimerState();
+  updateLeaderboardPresence();
+  renderTimerDisplay();
+  document.getElementById('timerPauseBtn').style.display = 'none';
+  document.getElementById('timerStartBtn').style.display = 'inline-block';
+  document.getElementById('timerStartBtn').textContent = '▶ আবার চালু করো';
+}
+
+document.getElementById('timerStartBtn').addEventListener('click', startTimerAction);
+document.getElementById('timerPauseBtn').addEventListener('click', pauseTimerAction);
+
+document.getElementById('timerResetBtn').addEventListener('click', ()=>{
+  timerRemaining = currentRemaining();
+  timerRunning = false;
+  sessionStartAt = null;
+  clearInterval(timerInterval);
+  stopKeepAlive();
+  flushSessionElapsed();
+  timerRemaining = timerTotalSeconds;
+  timerEndAt = null;
+  saveTimerState();
+  updateLeaderboardPresence();
+  renderTimerDisplay();
+  document.getElementById('timerDisplay').classList.remove('ringing');
+  document.getElementById('timerStartBtn').style.display = 'inline-block';
+  document.getElementById('timerStartBtn').textContent = '▶ শুরু করো';
+  document.getElementById('timerPauseBtn').style.display = 'none';
+});
+
+// Catch up immediately when the tab regains focus/visibility — this covers
+// cases where background throttling delayed our setInterval ticks.
+document.addEventListener('visibilitychange', ()=>{
+  if(document.visibilityState === 'visible' && timerRunning){
+    renderTimerDisplay();
+    flushSessionElapsed(); // আগে ৬০ সেকেন্ড পর্যন্ত অপেক্ষা করতে হতো, এখন সাথে সাথেই সেভ হবে
+    if(currentRemaining() <= 0){ timerFinished(); }
+  }
+});
+
+// ---------------- FLOATING (PICTURE-IN-PICTURE) TIMER ----------------
+// Draws the countdown onto a canvas, feeds it into a hidden <video> as a fake
+// "video", then uses the browser's native video Picture-in-Picture feature to
+// keep it floating on top of other apps. This works because Android Chrome
+// supports PiP for actual <video> elements (just not arbitrary floating HTML).
+let pipCanvas, pipCtx, pipVideoEl, pipDrawInterval, pipStream;
+
+function setupPipElements(){
+  pipCanvas = document.getElementById('pipCanvas');
+  pipCtx = pipCanvas.getContext('2d');
+  pipVideoEl = document.getElementById('pipVideo');
+  pipVideoEl.addEventListener('leavepictureinpicture', stopPipStream);
+  // Let the floating window's own play/pause controls drive the real timer,
+  // so you can start/pause without switching back to this tab.
+  pipVideoEl.addEventListener('play', ()=>{
+    if(!timerRunning) startTimerAction();
+  });
+  pipVideoEl.addEventListener('pause', ()=>{
+    if(timerRunning) pauseTimerAction();
+  });
+  if('mediaSession' in navigator){
+    navigator.mediaSession.setActionHandler('play', ()=>{ if(!timerRunning) startTimerAction(); pipVideoEl.play(); });
+    navigator.mediaSession.setActionHandler('pause', ()=>{ if(timerRunning) pauseTimerAction(); pipVideoEl.pause(); });
+  }
+}
+
+// Only the time itself — no gradient/background art — kept simple on purpose.
+function drawPipFrame(){
+  const w = pipCanvas.width, h = pipCanvas.height;
+  const ctx = pipCtx;
+  ctx.fillStyle = '#161a2e';
+  ctx.fillRect(0,0,w,h);
+  ctx.fillStyle = '#ffffff';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.font = 'bold 46px monospace';
+  ctx.fillText(formatTime(currentRemaining()), w/2, h/2);
+}
+
+// Stops the previous capture-stream's tracks. Without this, every time the
+// floating timer is opened it leaves the old track running in the background
+// — repeated open/close over a study session slowly piles these up and is
+// what was making the phone hang after a while.
+function stopPipStream(){
+  clearInterval(pipDrawInterval);
+  pipDrawInterval = null;
+  if(pipStream){
+    pipStream.getTracks().forEach(t=>t.stop());
+    pipStream = null;
+  }
+  if(pipVideoEl) pipVideoEl.srcObject = null;
+}
+
+async function enterFloatingTimer(){
+  if(!('pictureInPictureEnabled' in document) || !document.pictureInPictureEnabled){
+    alert('তোমার ব্রাউজারে ভাসমান টাইমার সাপোর্ট নেই। সর্বশেষ Chrome ব্রাউজার দিয়ে চেষ্টা করো।');
+    return;
+  }
+  if(!pipCanvas) setupPipElements();
+  stopPipStream(); // clean up any leftover stream from a previous run first
+  drawPipFrame();
+  try{
+    pipStream = pipCanvas.captureStream();
+    pipVideoEl.srcObject = pipStream;
+    await pipVideoEl.play();
+    await pipVideoEl.requestPictureInPicture();
+    pipDrawInterval = setInterval(drawPipFrame, 1000);
+  }catch(e){
+    console.error('PiP failed:', e);
+    stopPipStream();
+    alert('ভাসমান টাইমার চালু করা গেল না। ব্রাউজার/ডিভাইস সাপোর্ট নাও করতে পারে।');
+  }
+}
+
+document.getElementById('floatTimerBtn').addEventListener('click', enterFloatingTimer);
+
+loadTimerState();
+
+renderTimerDisplay();
+
+// প্রতিবার পেজ লোড হলে এলোমেলোভাবে একটা উক্তি দেখানোর জন্য
+const MOTIVATIONAL_QUOTES = [
+  'আজকের পড়া, আগামীকালের সাফল্য। ধারাবাহিকতা কখনো ব্যর্থ হতে দেয় না!',
+  'সময়ের কাজ সময়ে করো, নিজের ভবিষ্যৎ নিজে গড়ো।',
+  '"নিশ্চয়ই কষ্টের সাথে স্বস্তি আছে।" — সূরা ইনশিরাহ, আয়াত ৬',
+  '"আল্লাহ কাউকে তার সাধ্যের অতিরিক্ত বোঝা দেন না।" — সূরা বাকারা, আয়াত ২৮৬',
+  'প্রতিদিনের ছোট্ট পরিশ্রমই বড় সাফল্যের ভিত্তি।',
+  'যে পরিশ্রম করে, সে-ই সফল হয় — থেমে থেকো না।',
+  '"আর তোমরা ধৈর্য ধারণ করো, নিশ্চয়ই আল্লাহ ধৈর্যশীলদের সাথে আছেন।" — সূরা আনফাল, আয়াত ৪৬',
+  'আজ যা রোপণ করবে, কাল তারই ফসল কাটবে।',
+  'একটু একটু করে এগোও, থেমে যেও না — সাফল্য দূরে নেই।',
+  '"তোমরা হতাশ হয়ো না।" — সূরা আলে ইমরান, আয়াত ১৩৯',
+  'পরিশ্রম কখনো বৃথা যায় না, বিশ্বাস রাখো নিজের ওপর।',
+  '"যে ব্যক্তি চেষ্টা করে, আল্লাহ তাকে পথ দেখান।" — সূরা আনকাবুত, আয়াত ৬৯ (ভাবার্থ)'
+];
+document.getElementById('quoteText').textContent =
+  MOTIVATIONAL_QUOTES[Math.floor(Math.random() * MOTIVATIONAL_QUOTES.length)];
+
+// রেসিং অ্যানিমেশনটা আগে `left` বদলে চলত, যেটা বারবার লেআউট রিক্যালকুলেট
+// (reflow) করাতো — এখন GPU-ফ্রেন্ডলি `transform: translateX()` ব্যবহার করা
+// হচ্ছে, কিন্তু transform-এর শতাংশ সবসময় এলিমেন্টের নিজের সাইজের ভিত্তিতে
+// হিসেব হয় (প্যারেন্টের না), তাই ঠিক আগের মতো দূরত্ব বজায় রাখতে ট্র্যাকের
+// আসল পিক্সেল-প্রস্থ মেপে একটা CSS ভ্যারিয়েবলে (--race-track-w) রেখে দিচ্ছি।
+(function setupRaceTrackWidthVar(){
+  const track = document.querySelector('.race-track');
+  if(!track) return;
+  const setWidthVar = ()=> track.style.setProperty('--race-track-w', track.getBoundingClientRect().width + 'px');
+  if('ResizeObserver' in window){
+    new ResizeObserver(setWidthVar).observe(track);
+  } else {
+    setWidthVar();
+    window.addEventListener('resize', setWidthVar);
+  }
+})();
+
+initStudent();
+
+// [ফিক্স] sw.js-এ cache-name ভার্সন বাড়ালেও যদি GitHub Pages/ব্রাউজার sw.js
+// ফাইলটাকেই ক্যাশ করে ফেলে, নতুন কোড ধরা পড়ে না। রেজিস্ট্রেশন URL-এ একটা
+// ভার্সন-নাম্বার যোগ করা হচ্ছে — প্রতিবার নতুন কিছু ডিপ্লয় করলে এই নাম্বারটা
+// বাড়িয়ে দাও (sw.js-এর CACHE_NAME-এর সাথে মিলিয়ে), তাহলে ব্রাউজার এটাকে
+// সম্পূর্ণ নতুন রিসোর্স হিসেবে ধরবে ও পুরনো CDN ক্যাশ এড়িয়ে নতুন sw.js আনবে।
+const SW_VERSION = 'v6';
+
+if('serviceWorker' in navigator){
+  window.addEventListener('load', ()=>{
+    navigator.serviceWorker.register('./sw.js?v=' + SW_VERSION).catch(err=>console.error('SW failed:', err));
+  });
+
+  // When a new service worker (new code version) takes control of this page,
+  // reload automatically so the installed "app" always shows the latest UI
+  // instead of a stale cached copy.
+  //
+  // [ফিক্স] টাইমার চলা অবস্থায় সাথে সাথে reload করলে Firebase-এ পাঠানো কোনো
+  // write (যেমন addStudySeconds-এর transaction) মাঝপথে কাটা পড়ে যেতে পারত,
+  // যেটাই "আজকের পড়া গায়েব হওয়া" বাগের সম্ভাব্য কারণ। এখন টাইমার চলাকালীন
+  // reload আটকে রাখা হয় — pending ডেটা ফ্লাশ ও পজ হওয়ার পরই রিলোড হবে।
+  let hasReloadedForUpdate = false;
+  navigator.serviceWorker.addEventListener('controllerchange', ()=>{
+    if(hasReloadedForUpdate) return;
+    const doReload = ()=>{
+      hasReloadedForUpdate = true;
+      window.location.reload();
+    };
+    if(timerRunning){
+      flushSessionElapsed();
+      const waitForPause = setInterval(()=>{
+        if(!timerRunning){
+          clearInterval(waitForPause);
+          doReload();
+        }
+      }, 3000);
+    } else {
+      doReload();
+    }
+  });
+
+  // Actively check for a newer sw.js every time the app is opened/foregrounded.
+  navigator.serviceWorker.getRegistration().then(reg=>{
+    if(!reg) return;
+    reg.update();
+    document.addEventListener('visibilitychange', ()=>{
+      if(document.visibilityState === 'visible') reg.update();
+    });
+  });
+}
+
+let deferredInstallPrompt = null;
+window.addEventListener('beforeinstallprompt', (e)=>{
+  e.preventDefault();
+  deferredInstallPrompt = e;
+  document.getElementById('installBtn').style.display = 'inline-block';
+});
+
+document.getElementById('installBtn').addEventListener('click', async ()=>{
+  if(!deferredInstallPrompt) return;
+  deferredInstallPrompt.prompt();
+  await deferredInstallPrompt.userChoice;
+  deferredInstallPrompt = null;
+  document.getElementById('installBtn').style.display = 'none';
+});
+
+window.addEventListener('appinstalled', ()=>{
+  document.getElementById('installBtn').style.display = 'none';
+});
+</script>
+</body>
+</html>
