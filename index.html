@@ -613,6 +613,7 @@
       <div class="streak-pill" id="streakPill">🔥 <span id="streakCount">0</span> দিন</div>
       <div class="sync-pill" id="studyPill"><span id="studyTodayLabel">আজ পড়েছো: ০মি / ২ঘ</span></div>
       <div class="sync-pill" id="syncPill"><span class="dot"></span><span id="syncText">লোড হচ্ছে...</span></div>
+      <button class="btn" id="keyBtn" style="display:none;" title="পিন রিসেট">🔑</button>
       <button class="btn" id="adminBtn">এডমিন ভিউ</button>
       <button class="btn" id="switchBtn">লগআউট</button>
       <button class="btn" id="showUidBtn">UID দেখুন</button>
@@ -692,10 +693,6 @@
       <canvas id="pipCanvas" width="200" height="110" style="display:none;"></canvas>
       <video id="pipVideo" muted playsinline style="display:none; width:1px; height:1px;"></video>
 
-      <div class="study-history">
-        <h3 style="font-size:13.5px; color:var(--muted); margin:18px 0 10px; text-align:left; font-weight:600;">গত ৭ দিনের পড়াশোনা</h3>
-        <div id="studyHistoryList"></div>
-      </div>
     </div>
 
     <div class="leaderboard-wrap">
@@ -741,6 +738,7 @@ const FIREBASE_CONFIG = {
   databaseURL: "https://hsc-2027-tracker-default-rtdb.firebaseio.com",
   projectId: "hsc-2027-tracker",
 };
+const ADMIN_UID = "uCd8LDehjubvlU6EUj4MJQuN8v62"; // <-- "UID দেখুন" বাটন থেকে নিজের UID বসাও
 const ADMIN_PASSCODE = "abid2027"; // <-- চাইলে বদলে নিজের পাসকোড দিন
 // ===========================================================================================
 
@@ -947,6 +945,71 @@ function loadLocalCache(){
   }catch(e){ return null; }
 }
 
+function loginKey(email){ return email.split('@')[0].replace(/\./g, ','); }
+
+// ====== 🔑 এডমিন: পিন রিসেট ======
+async function resetPin(uid){
+  const pin = prompt('নতুন ৬ ডিজিটের পিন দাও:');
+  if(pin === null) return;
+  if(!/^\d{6}$/.test(pin)){ alert('৬ ডিজিটের সংখ্যা দাও'); return; }
+  let app2;
+  try{
+    const data = (await db.ref('students/' + uid).once('value')).val();
+    if(!data || !data.username){ alert('এই ইউজারের ইউজারনেম এখনো সেভ হয়নি'); return; }
+    const email = usernameToEmail(data.username);
+    const mapRef = db.ref('loginMap/' + loginKey(email));
+    let n = ((await mapRef.once('value')).val() || 0) + 1;
+    app2 = firebase.initializeApp(FIREBASE_CONFIG, 'reset' + Date.now());
+    await app2.auth().setPersistence(firebase.auth.Auth.Persistence.NONE);
+    let cred;
+    while(!cred){
+      try{ cred = await app2.auth().createUserWithEmailAndPassword(email.replace('@', '+r' + n + '@'), pin); }
+      catch(e){ if(e.code !== 'auth/email-already-in-use' || n > 20) throw e; n++; }
+    }
+    const newId = cred.user.uid;
+    delete data.presence;
+    await app2.database().ref('students/' + newId).set(data);
+    const lb = (await db.ref('leaderboard/' + uid).once('value')).val() || {};
+    await app2.database().ref('leaderboard/' + newId).set({ name: data.name || '—', pct: lb.pct || 0, updated: Date.now() });
+    await mapRef.set(n);
+    await db.ref('blockedUsers/' + uid).set('moved');
+    await db.ref('leaderboard/' + uid).remove();
+    alert('হয়ে গেছে ✓\nইউজারনেম: ' + data.username + '\nনতুন পিন: ' + pin);
+    showKeyPanel();
+  }catch(e){ alert('রিসেট হয়নি: ' + e.message); }
+  finally{ if(app2) await app2.delete(); }
+}
+
+async function showKeyPanel(){
+  let box = document.getElementById('keyPanel');
+  if(!box){
+    box = document.createElement('div');
+    box.id = 'keyPanel';
+    box.style.cssText = 'position:fixed; inset:0; z-index:9999; overflow:auto; background:#eef2f8; padding:16px;';
+    document.body.appendChild(box);
+  }
+  box.innerHTML = '<button class="btn">✕ বন্ধ করো</button><h3>🔑 ইউজার ও পিন রিসেট</h3>';
+  box.firstChild.onclick = ()=>box.remove();
+  try{
+    const all = (await db.ref('students').once('value')).val() || {};
+    const blocked = (await db.ref('blockedUsers').once('value')).val() || {};
+    Object.entries(all).forEach(([id, st])=>{
+      if(id === ADMIN_UID || blocked[id] === 'moved') return;
+      const row = document.createElement('div');
+      row.style.cssText = 'display:flex; gap:8px; align-items:center; justify-content:space-between; padding:10px 0; border-bottom:1px solid #ccd;';
+      const info = document.createElement('div');
+      info.textContent = (st.name || '—') + ' · ' + (st.username || 'ইউজারনেম এখনো সেভ হয়নি');
+      const b = document.createElement('button');
+      b.className = 'btn'; b.textContent = 'নতুন পিন';
+      b.disabled = !st.username;
+      b.onclick = ()=>resetPin(id);
+      row.append(info, b);
+      box.appendChild(row);
+    });
+  }catch(e){ box.append('লোড হয়নি: ' + e.message); }
+}
+document.getElementById('keyBtn').addEventListener('click', showKeyPanel);
+
 function usernameToEmail(username){
   const clean = username.trim().toLowerCase().replace(/[^a-z0-9_.-]/g, '');
   return clean + '@hsc2027tracker.app';
@@ -989,6 +1052,7 @@ function initStudent(){
   firebase.auth().onAuthStateChanged(user=>{
     if(user){
       myId = user.uid;
+      document.getElementById('keyBtn').style.display = myId === ADMIN_UID ? '' : 'none';
       console.log('My Firebase UID:', user.uid); // <-- এডমিন সেটআপের জন্য এইটা কপি করুন
       localStorage.setItem(DEVICE_ACCOUNT_FLAG, '1');
       document.getElementById('nameModal').style.display = 'none';
@@ -1009,6 +1073,12 @@ function watchBlockedStatus(){
   if(blockedRef) blockedRef.off();
   blockedRef = db.ref('blockedUsers/' + myId);
   blockedRef.on('value', snap=>{
+    if(snap.val() === 'moved'){
+      blockedRef.off();
+      alert('তোমার পিন রিসেট হয়েছে। নতুন পিন দিয়ে আবার লগইন করো।');
+      localStorage.removeItem('hsc-group-student-name');
+      firebase.auth().signOut().then(()=> location.reload());
+    }
     if(snap.val() === true){
       blockedRef.off();
       alert('তোমার অ্যাকাউন্ট এই ট্র্যাকার থেকে ব্লক করা হয়েছে।');
@@ -1099,7 +1169,9 @@ document.getElementById('authSubmit').addEventListener('click', ()=>{
         }
       });
   } else {
-    firebase.auth().signInWithEmailAndPassword(email, pin)
+    db.ref('loginMap/' + loginKey(email)).once('value')
+      .then(s=>s.val(), ()=>null)
+      .then(n=>firebase.auth().signInWithEmailAndPassword(n ? email.replace('@', '+r' + n + '@') : email, pin))
       .then(()=>{
         localStorage.setItem(DEVICE_ACCOUNT_FLAG, '1');
         // name will be loaded from the student's saved data in startSync
@@ -1202,32 +1274,6 @@ function renderStreak(){
   const todaySeconds = (state.studyHistory && state.studyHistory[todayStr()]) || 0;
   const goalMet = todaySeconds >= 7200;
   document.getElementById('studyTodayLabel').textContent = `আজ পড়েছো: ${formatDuration(todaySeconds)} / ২ঘ ${goalMet ? '✓' : ''}`;
-  renderStudyHistory();
-}
-
-function renderStudyHistory(){
-  const list = document.getElementById('studyHistoryList');
-  if(!list) return;
-  const hist = state.studyHistory || {};
-  const days = [];
-  for(let i=6; i>=0; i--){
-    const d = new Date();
-    d.setDate(d.getDate()-i);
-    const key = localDateStr(d);
-    const label = d.toLocaleDateString('bn-BD', { weekday:'short', day:'numeric', month:'short' });
-    days.push({ key, label, seconds: hist[key] || 0 });
-  }
-  const maxSec = Math.max(7200, ...days.map(d=>d.seconds));
-  list.innerHTML = days.map(d=>{
-    const pct = Math.min(100, Math.round((d.seconds/maxSec)*100));
-    const met = d.seconds >= 7200 ? ' 🔥' : '';
-    return `
-      <div class="history-row">
-        <div class="history-label">${d.label}</div>
-        <div class="history-bar-wrap"><div class="history-bar-fill" style="width:${pct}%"></div></div>
-        <div class="history-value">${formatDuration(d.seconds)}${met}</div>
-      </div>`;
-  }).join('');
 }
 
 // Adds elapsed study seconds (from the timer) to today's running total (persisted permanently per date).
@@ -1323,6 +1369,8 @@ function startSync(){
       myName = snap.val().name;
       localStorage.setItem('hsc-group-student-name', myName);
     }
+    const me = firebase.auth().currentUser;
+    if(me) myRef.update({ username: me.email.split('@')[0].split('+')[0] });
     document.getElementById('studentNameDisplay').textContent = myName;
     updateLeaderboardPresence();
     fetchAndSyncIp();
@@ -1442,7 +1490,7 @@ function startLeaderboard(){
   db.ref('leaderboard').on('value', snap=>{
     const all = snap.val() || {};
     const rows = Object.entries(all).map(([id, s])=>({
-      id, name: s.name || '—', pct: s.pct || 0,
+      id, name: s.name || '—', pct: Number(s.pct) || 0,
       isStudying: !!s.isStudying, timerEndAt: s.timerEndAt || null
     })).sort((a,b)=>b.pct - a.pct);
     leaderboardRowsCache = rows;
@@ -1565,7 +1613,7 @@ function render(){
       <div class="head" data-id="${subj.id}">
         <div class="symbol">${SUBJECT_ICONS[subj.id] || subj.symbol}</div>
         <div class="titles">
-          <div class="name">${subj.name}</div>
+          <div class="name">${escapeHtml(subj.name)}</div>
           <div class="count">${doneCount}/${chapters.length} অধ্যায় সম্পন্ন</div>
         </div>
         <div class="pct-ring">${miniRingSvg(pct, subj.color)}</div>
@@ -1815,6 +1863,7 @@ function loadAdminData(){
 // students/{uid}/presence থেকে ডেটা আসছে, যেটা leaderboard-এর মতো সবাই পড়তে পারে না —
 // শুধু নিজে ও এডমিন UID পড়তে পারে (Firebase rules অনুযায়ী)।
 function renderAdminLiveList(all){
+  all = Object.fromEntries(Object.entries(all || {}).filter(([id])=>blockedUsersCache[id] !== 'moved'));
   const list = document.getElementById('adminLiveList');
   if(!list) return;
   const now = Date.now();
@@ -1869,6 +1918,7 @@ function renderAdminChapterTree(nodes, subj, idxRef, usedIds){
 }
 
 function renderAdminList(rows){
+  rows = rows.filter(r=>blockedUsersCache[r.id] !== 'moved');
   const list = document.getElementById('adminList');
   list.innerHTML = '';
   if(!rows.length){
@@ -1949,8 +1999,8 @@ function renderAdminList(rows){
         return `
           <div class="admin-subject" style="border-left:3px solid ${subj.color}">
             <div class="admin-subject-head">
-              <span class="admin-subject-symbol">${subj.symbol}</span>
-              <span class="admin-subject-name">${subj.name}</span>
+              <span class="admin-subject-symbol">${escapeHtml(subj.symbol)}</span>
+              <span class="admin-subject-name">${escapeHtml(subj.name)}</span>
               <span class="admin-subject-count">${doneCount}/${chapters.length}</span>
             </div>
             <div class="admin-chapter-list">${chapterHtml}</div>
@@ -2090,345 +2140,4 @@ document.querySelectorAll('.preset-btn').forEach(btn=>{
     if(timerRunning) return;
     document.querySelectorAll('.preset-btn').forEach(b=>b.classList.remove('active'));
     btn.classList.add('active');
-    const min = parseInt(btn.dataset.min, 10);
-    timerTotalSeconds = min*60;
-    timerRemaining = timerTotalSeconds;
-    renderTimerDisplay();
-    saveTimerState();
-  });
-});
-
-document.getElementById('setCustomBtn').addEventListener('click', ()=>{
-  if(timerRunning) return;
-  const val = parseInt(document.getElementById('customMinutes').value, 10);
-  if(!val || val < 1){ return; }
-  document.querySelectorAll('.preset-btn').forEach(b=>b.classList.remove('active'));
-  timerTotalSeconds = val*60;
-  timerRemaining = timerTotalSeconds;
-  renderTimerDisplay();
-  saveTimerState();
-});
-
-function playAlarmSound(){
-  try{
-    const ctx = getAudioCtx();
-    let time = ctx.currentTime;
-    for(let i=0;i<6;i++){
-      const osc = ctx.createOscillator();
-      const gain = ctx.createGain();
-      osc.type = 'sine';
-      osc.frequency.value = 880;
-      gain.gain.setValueAtTime(0.0001, time);
-      gain.gain.exponentialRampToValueAtTime(0.3, time+0.02);
-      gain.gain.exponentialRampToValueAtTime(0.0001, time+0.35);
-      osc.connect(gain); gain.connect(ctx.destination);
-      osc.start(time); osc.stop(time+0.4);
-      time += 0.55;
-    }
-  }catch(e){ console.error('Audio failed:', e); }
-}
-
-let timerHasFinishedThisRun = false;
-
-function timerFinished(){
-  if(timerHasFinishedThisRun) return;
-  timerHasFinishedThisRun = true;
-  timerRunning = false;
-  sessionStartAt = null;
-  clearInterval(timerInterval);
-  stopKeepAlive();
-  timerRemaining = 0;
-  flushSessionElapsed();
-  saveTimerState();
-  updateLeaderboardPresence();
-  document.getElementById('timerDisplay').classList.add('ringing');
-  document.getElementById('timerStartBtn').style.display = 'inline-block';
-  document.getElementById('timerStartBtn').textContent = '▶ আবার শুরু করো';
-  document.getElementById('timerPauseBtn').style.display = 'none';
-  playAlarmSound();
-  if(navigator.vibrate) navigator.vibrate([400,200,400,200,400]);
-  if('Notification' in window && Notification.permission === 'granted'){
-    new Notification('সময় শেষ! ⏰', { body: 'তোমার পড়ার সময় শেষ হয়েছে।' });
-  }
-  alert('⏰ সময় শেষ! পড়ার সেশন সম্পন্ন হয়েছে।');
-}
-
-let lastPresenceHeartbeatAt = null;
-
-function startTickInterval(){
-  clearInterval(timerInterval);
-  timerInterval = setInterval(()=>{
-    const rem = currentRemaining();
-    renderTimerDisplay();
-    // periodic flush every ~60s so we don't lose a whole session's worth of
-    // study-time if the tab gets closed without pausing
-    if(lastAccountedAt != null && Date.now() - lastAccountedAt >= 60000){
-      flushSessionElapsed();
-    }
-    // periodic presence heartbeat every ~15s. updateLeaderboardPresence() is
-    // normally only called at the moment start/pause/reset is clicked, so if
-    // that click happens before Firebase auth/myId is ready (e.g. right after
-    // opening the app), or another tab/device for the same account briefly
-    // overwrites it, the green "live" dot can silently stay off for the rest
-    // of the session. Re-sending it regularly makes it self-heal quickly.
-    if(timerRunning && (lastPresenceHeartbeatAt == null || Date.now() - lastPresenceHeartbeatAt >= 15000)){
-      lastPresenceHeartbeatAt = Date.now();
-      updateLeaderboardPresence();
-    }
-    if(rem <= 0){ timerFinished(); }
-  }, 1000);
-}
-
-function startTimerAction(){
-  if('Notification' in window && Notification.permission === 'default'){
-    Notification.requestPermission();
-  }
-  document.getElementById('timerDisplay').classList.remove('ringing');
-  if(timerRemaining <= 0){ timerRemaining = timerTotalSeconds; }
-  timerEndAt = Date.now() + timerRemaining*1000;
-  lastAccountedAt = Date.now();
-  sessionStartAt = Date.now();
-  timerRunning = true;
-  timerHasFinishedThisRun = false;
-  document.getElementById('timerStartBtn').style.display = 'none';
-  document.getElementById('timerPauseBtn').style.display = 'inline-block';
-  startTickInterval();
-  startKeepAlive();
-  saveTimerState();
-  updateLeaderboardPresence();
-}
-
-function pauseTimerAction(){
-  timerRemaining = currentRemaining();
-  timerRunning = false;
-  sessionStartAt = null;
-  clearInterval(timerInterval);
-  stopKeepAlive();
-  flushSessionElapsed();
-  saveTimerState();
-  updateLeaderboardPresence();
-  renderTimerDisplay();
-  document.getElementById('timerPauseBtn').style.display = 'none';
-  document.getElementById('timerStartBtn').style.display = 'inline-block';
-  document.getElementById('timerStartBtn').textContent = '▶ আবার চালু করো';
-}
-
-document.getElementById('timerStartBtn').addEventListener('click', startTimerAction);
-document.getElementById('timerPauseBtn').addEventListener('click', pauseTimerAction);
-
-document.getElementById('timerResetBtn').addEventListener('click', ()=>{
-  timerRemaining = currentRemaining();
-  timerRunning = false;
-  sessionStartAt = null;
-  clearInterval(timerInterval);
-  stopKeepAlive();
-  flushSessionElapsed();
-  timerRemaining = timerTotalSeconds;
-  timerEndAt = null;
-  saveTimerState();
-  updateLeaderboardPresence();
-  renderTimerDisplay();
-  document.getElementById('timerDisplay').classList.remove('ringing');
-  document.getElementById('timerStartBtn').style.display = 'inline-block';
-  document.getElementById('timerStartBtn').textContent = '▶ শুরু করো';
-  document.getElementById('timerPauseBtn').style.display = 'none';
-});
-
-// Catch up immediately when the tab regains focus/visibility — this covers
-// cases where background throttling delayed our setInterval ticks.
-document.addEventListener('visibilitychange', ()=>{
-  if(document.visibilityState === 'visible' && timerRunning){
-    renderTimerDisplay();
-    flushSessionElapsed(); // আগে ৬০ সেকেন্ড পর্যন্ত অপেক্ষা করতে হতো, এখন সাথে সাথেই সেভ হবে
-    if(currentRemaining() <= 0){ timerFinished(); }
-  }
-});
-
-// ---------------- FLOATING (PICTURE-IN-PICTURE) TIMER ----------------
-// Draws the countdown onto a canvas, feeds it into a hidden <video> as a fake
-// "video", then uses the browser's native video Picture-in-Picture feature to
-// keep it floating on top of other apps. This works because Android Chrome
-// supports PiP for actual <video> elements (just not arbitrary floating HTML).
-let pipCanvas, pipCtx, pipVideoEl, pipDrawInterval, pipStream;
-
-function setupPipElements(){
-  pipCanvas = document.getElementById('pipCanvas');
-  pipCtx = pipCanvas.getContext('2d');
-  pipVideoEl = document.getElementById('pipVideo');
-  pipVideoEl.addEventListener('leavepictureinpicture', stopPipStream);
-  // Let the floating window's own play/pause controls drive the real timer,
-  // so you can start/pause without switching back to this tab.
-  pipVideoEl.addEventListener('play', ()=>{
-    if(!timerRunning) startTimerAction();
-  });
-  pipVideoEl.addEventListener('pause', ()=>{
-    if(timerRunning) pauseTimerAction();
-  });
-  if('mediaSession' in navigator){
-    navigator.mediaSession.setActionHandler('play', ()=>{ if(!timerRunning) startTimerAction(); pipVideoEl.play(); });
-    navigator.mediaSession.setActionHandler('pause', ()=>{ if(timerRunning) pauseTimerAction(); pipVideoEl.pause(); });
-  }
-}
-
-// Only the time itself — no gradient/background art — kept simple on purpose.
-function drawPipFrame(){
-  const w = pipCanvas.width, h = pipCanvas.height;
-  const ctx = pipCtx;
-  ctx.fillStyle = '#161a2e';
-  ctx.fillRect(0,0,w,h);
-  ctx.fillStyle = '#ffffff';
-  ctx.textAlign = 'center';
-  ctx.textBaseline = 'middle';
-  ctx.font = 'bold 46px monospace';
-  ctx.fillText(formatTime(currentRemaining()), w/2, h/2);
-}
-
-// Stops the previous capture-stream's tracks. Without this, every time the
-// floating timer is opened it leaves the old track running in the background
-// — repeated open/close over a study session slowly piles these up and is
-// what was making the phone hang after a while.
-function stopPipStream(){
-  clearInterval(pipDrawInterval);
-  pipDrawInterval = null;
-  if(pipStream){
-    pipStream.getTracks().forEach(t=>t.stop());
-    pipStream = null;
-  }
-  if(pipVideoEl) pipVideoEl.srcObject = null;
-}
-
-async function enterFloatingTimer(){
-  if(!('pictureInPictureEnabled' in document) || !document.pictureInPictureEnabled){
-    alert('তোমার ব্রাউজারে ভাসমান টাইমার সাপোর্ট নেই। সর্বশেষ Chrome ব্রাউজার দিয়ে চেষ্টা করো।');
-    return;
-  }
-  if(!pipCanvas) setupPipElements();
-  stopPipStream(); // clean up any leftover stream from a previous run first
-  drawPipFrame();
-  try{
-    pipStream = pipCanvas.captureStream();
-    pipVideoEl.srcObject = pipStream;
-    await pipVideoEl.play();
-    await pipVideoEl.requestPictureInPicture();
-    pipDrawInterval = setInterval(drawPipFrame, 1000);
-  }catch(e){
-    console.error('PiP failed:', e);
-    stopPipStream();
-    alert('ভাসমান টাইমার চালু করা গেল না। ব্রাউজার/ডিভাইস সাপোর্ট নাও করতে পারে।');
-  }
-}
-
-document.getElementById('floatTimerBtn').addEventListener('click', enterFloatingTimer);
-
-loadTimerState();
-
-renderTimerDisplay();
-
-// প্রতিবার পেজ লোড হলে এলোমেলোভাবে একটা উক্তি দেখানোর জন্য
-const MOTIVATIONAL_QUOTES = [
-  'আজকের পড়া, আগামীকালের সাফল্য। ধারাবাহিকতা কখনো ব্যর্থ হতে দেয় না!',
-  'সময়ের কাজ সময়ে করো, নিজের ভবিষ্যৎ নিজে গড়ো।',
-  '"নিশ্চয়ই কষ্টের সাথে স্বস্তি আছে।" — সূরা ইনশিরাহ, আয়াত ৬',
-  '"আল্লাহ কাউকে তার সাধ্যের অতিরিক্ত বোঝা দেন না।" — সূরা বাকারা, আয়াত ২৮৬',
-  'প্রতিদিনের ছোট্ট পরিশ্রমই বড় সাফল্যের ভিত্তি।',
-  'যে পরিশ্রম করে, সে-ই সফল হয় — থেমে থেকো না।',
-  '"আর তোমরা ধৈর্য ধারণ করো, নিশ্চয়ই আল্লাহ ধৈর্যশীলদের সাথে আছেন।" — সূরা আনফাল, আয়াত ৪৬',
-  'আজ যা রোপণ করবে, কাল তারই ফসল কাটবে।',
-  'একটু একটু করে এগোও, থেমে যেও না — সাফল্য দূরে নেই।',
-  '"তোমরা হতাশ হয়ো না।" — সূরা আলে ইমরান, আয়াত ১৩৯',
-  'পরিশ্রম কখনো বৃথা যায় না, বিশ্বাস রাখো নিজের ওপর।',
-  '"যে ব্যক্তি চেষ্টা করে, আল্লাহ তাকে পথ দেখান।" — সূরা আনকাবুত, আয়াত ৬৯ (ভাবার্থ)'
-];
-document.getElementById('quoteText').textContent =
-  MOTIVATIONAL_QUOTES[Math.floor(Math.random() * MOTIVATIONAL_QUOTES.length)];
-
-// রেসিং অ্যানিমেশনটা আগে `left` বদলে চলত, যেটা বারবার লেআউট রিক্যালকুলেট
-// (reflow) করাতো — এখন GPU-ফ্রেন্ডলি `transform: translateX()` ব্যবহার করা
-// হচ্ছে, কিন্তু transform-এর শতাংশ সবসময় এলিমেন্টের নিজের সাইজের ভিত্তিতে
-// হিসেব হয় (প্যারেন্টের না), তাই ঠিক আগের মতো দূরত্ব বজায় রাখতে ট্র্যাকের
-// আসল পিক্সেল-প্রস্থ মেপে একটা CSS ভ্যারিয়েবলে (--race-track-w) রেখে দিচ্ছি।
-(function setupRaceTrackWidthVar(){
-  const track = document.querySelector('.race-track');
-  if(!track) return;
-  const setWidthVar = ()=> track.style.setProperty('--race-track-w', track.getBoundingClientRect().width + 'px');
-  if('ResizeObserver' in window){
-    new ResizeObserver(setWidthVar).observe(track);
-  } else {
-    setWidthVar();
-    window.addEventListener('resize', setWidthVar);
-  }
-})();
-
-initStudent();
-
-// [ফিক্স] sw.js-এ cache-name ভার্সন বাড়ালেও যদি GitHub Pages/ব্রাউজার sw.js
-// ফাইলটাকেই ক্যাশ করে ফেলে, নতুন কোড ধরা পড়ে না। রেজিস্ট্রেশন URL-এ একটা
-// ভার্সন-নাম্বার যোগ করা হচ্ছে — প্রতিবার নতুন কিছু ডিপ্লয় করলে এই নাম্বারটা
-// বাড়িয়ে দাও (sw.js-এর CACHE_NAME-এর সাথে মিলিয়ে), তাহলে ব্রাউজার এটাকে
-// সম্পূর্ণ নতুন রিসোর্স হিসেবে ধরবে ও পুরনো CDN ক্যাশ এড়িয়ে নতুন sw.js আনবে।
-const SW_VERSION = 'v6';
-
-if('serviceWorker' in navigator){
-  window.addEventListener('load', ()=>{
-    navigator.serviceWorker.register('./sw.js?v=' + SW_VERSION).catch(err=>console.error('SW failed:', err));
-  });
-
-  // When a new service worker (new code version) takes control of this page,
-  // reload automatically so the installed "app" always shows the latest UI
-  // instead of a stale cached copy.
-  //
-  // [ফিক্স] টাইমার চলা অবস্থায় সাথে সাথে reload করলে Firebase-এ পাঠানো কোনো
-  // write (যেমন addStudySeconds-এর transaction) মাঝপথে কাটা পড়ে যেতে পারত,
-  // যেটাই "আজকের পড়া গায়েব হওয়া" বাগের সম্ভাব্য কারণ। এখন টাইমার চলাকালীন
-  // reload আটকে রাখা হয় — pending ডেটা ফ্লাশ ও পজ হওয়ার পরই রিলোড হবে।
-  let hasReloadedForUpdate = false;
-  navigator.serviceWorker.addEventListener('controllerchange', ()=>{
-    if(hasReloadedForUpdate) return;
-    const doReload = ()=>{
-      hasReloadedForUpdate = true;
-      window.location.reload();
-    };
-    if(timerRunning){
-      flushSessionElapsed();
-      const waitForPause = setInterval(()=>{
-        if(!timerRunning){
-          clearInterval(waitForPause);
-          doReload();
-        }
-      }, 3000);
-    } else {
-      doReload();
-    }
-  });
-
-  // Actively check for a newer sw.js every time the app is opened/foregrounded.
-  navigator.serviceWorker.getRegistration().then(reg=>{
-    if(!reg) return;
-    reg.update();
-    document.addEventListener('visibilitychange', ()=>{
-      if(document.visibilityState === 'visible') reg.update();
-    });
-  });
-}
-
-let deferredInstallPrompt = null;
-window.addEventListener('beforeinstallprompt', (e)=>{
-  e.preventDefault();
-  deferredInstallPrompt = e;
-  document.getElementById('installBtn').style.display = 'inline-block';
-});
-
-document.getElementById('installBtn').addEventListener('click', async ()=>{
-  if(!deferredInstallPrompt) return;
-  deferredInstallPrompt.prompt();
-  await deferredInstallPrompt.userChoice;
-  deferredInstallPrompt = null;
-  document.getElementById('installBtn').style.display = 'none';
-});
-
-window.addEventListener('appinstalled', ()=>{
-  document.getElementById('installBtn').style.display = 'none';
-});
-</script>
-</body>
-</html>
+    
